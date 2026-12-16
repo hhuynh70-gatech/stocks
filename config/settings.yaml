@@ -1,0 +1,63 @@
+# Stage 1 Order Flow Research Configuration (non-secret settings)
+
+project:
+  name: "orderflow-research"
+  timezone: "America/New_York"
+
+storage:
+  raw_dbn_dir: "data/raw/dbn"
+  parquet_ticks_dir: "data/parquet/ticks"
+  parquet_daily_dir: "data/parquet/daily"
+  processed_dir: "data/processed"
+  manifest_db_path: "data/manifest.sqlite"
+
+databento:
+  # Consolidated US Equities dataset (verify exact available dataset on your plan via `orderflow datasets`)
+  dataset: "EQUS.MINI"
+  schema: "tbbo"
+  stype_in: "raw_symbol"
+  # Full extended day: premarket + RTH + after-hours
+  session_start_et: "04:00:00"
+  session_end_et: "20:00:00"
+  # Hard credit guardrails (in USD). Dry-run cost check runs before every download.
+  budget:
+    require_dry_run_confirmation: true
+    max_cost_per_symbol_day_usd: 1.50
+    max_cost_per_run_usd: 10.00
+    max_total_spend_usd: 50.00
+    pilot_days_default: 5
+
+screener:
+  # Gain % = (session_high - prev_close) / prev_close * 100
+  gain_tiers_pct:
+    tier_1: 70.0
+    tier_2: 50.0
+    tier_3: 20.0
+  min_price_usd: 0.50
+  max_price_usd: 100.00
+  min_daily_volume: 500000
+  # Float rules:
+  # - nano: <= 1M (super priority)
+  # - low: <= 20M (priority)
+  # - medium: <= 100M ONLY when daily_volume >= medium_float_min_volume
+  float_limits:
+    nano_max_shares: 1000000
+    low_max_shares: 20000000
+    medium_max_shares: 100000000
+    medium_float_min_volume: 10000000
+  max_candidates_per_day: 20
+  daily_lookback_days: 60
+
+bars:
+  timeframes:
+    - "10s"
+    - "1m"
+    - "5m"
+  volume_bar_shares: 25000
+  tick_bar_trades: 250
+
+research:
+  # Forward evaluation horizons in seconds for MFE / MAE Long & Short odds
+  forward_horizons_sec: [60, 300, 900, 1800]
+  target_move_pct: 5.0
+  stop_move_pct: 3.0

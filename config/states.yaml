@@ -1,0 +1,31 @@
+# Market State Definitions & Order Flow Scoring Weights
+# Tunable without re-downloading Databento data.
+
+orderflow_score:
+  # Weights sum to 1.0; normalized components map to [-100, +100]
+  weights:
+    delta_ratio: 0.35          # (buy_vol - sell_vol) / total_vol
+    cvd_slope: 0.20            # Rolling change in Cumulative Volume Delta
+    aggression_imbalance: 0.20 # (buy_trades - sell_trades) / total_trades
+    sweep_imbalance: 0.15      # Sweeps taking full BBO size (ask_sz vs bid_sz)
+    velocity_zscore: 0.10      # Signed trade-rate acceleration
+
+rule_states:
+  # Applied across 10s, 1m, 5m, volume, and tick bars
+  ema_fast: 5
+  ema_slow: 15
+  uptrend_min_slope_pct: 0.15       # Fast EMA slope / price over lookback
+  downtrend_max_slope_pct: -0.15
+  consolidation_max_range_pct: 1.2 # High-Low range % inside window
+  parabolic_min_bar_gain_pct: 3.0  # Optional extended state example
+
+unsupervised_states:
+  enabled: true
+  n_regimes: 4
+  random_state: 42
+  features:
+    - "return_pct"
+    - "range_pct"
+    - "delta_ratio"
+    - "log_volume"
+    - "trade_velocity"

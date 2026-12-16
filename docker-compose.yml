@@ -1,0 +1,14 @@
+services:
+  questdb:
+    image: questdb/questdb:latest
+    container_name: orderflow-questdb
+    restart: unless-stopped
+    ports:
+      - "9000:9000" # Web Console & REST SQL API
+      - "9009:9009" # InfluxDB Line Protocol (high-throughput tick ingestion)
+      - "8812:8812" # PostgreSQL wire protocol
+      - "9003:9003" # Health / metrics
+    volumes:
+      - ./questdb_data:/var/lib/questdb
+    environment:
+      - QDB_TELEMETRY_ENABLED=false

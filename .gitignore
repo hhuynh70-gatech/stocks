@@ -1,0 +1,37 @@
+# Secrets & local env
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+dist/
+build/
+
+# Local market data caches & databases (never commit tick files)
+data/raw/
+data/parquet/
+data/processed/
+data/cache/
+data/manifest.sqlite
+data/manifest.duckdb
+questdb_data/
+*.dbn
+*.dbn.zst
+*.parquet
+*.duckdb
+*.sqlite
+*.db
+
+# OS / IDE
+.DS_Store
+.vscode/
+.idea/
