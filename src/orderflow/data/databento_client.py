@@ -30,16 +30,22 @@ def session_window_utc(
     return start_utc, end_utc
 
 
-def normalize_tbbo_dataframe(raw_df: pd.DataFrame, symbol: str) -> pd.DataFrame:
+def normalize_tbbo_dataframe(
+    raw_df: pd.DataFrame,
+    symbol: str,
+    venue: str = "UNKNOWN",
+) -> pd.DataFrame:
     """Normalize Databento `tbbo` DataFrame into canonical nanosecond tick format.
 
-    Applies a Lee-Ready midpoint fallback when Databento `side == 'N'`.
+    Preserves native exchange aggressor side (`B`/`A`) and applies quote-rule
+    fallback (`ask`/`bid`/midpoint) only when `side == 'N'`.
     """
     if raw_df.empty:
         return pd.DataFrame(
             columns=[
                 "ts_event_ns",
                 "symbol",
+                "venue",
                 "price",
                 "size",
                 "side",
@@ -77,15 +83,17 @@ def normalize_tbbo_dataframe(raw_df: pd.DataFrame, symbol: str) -> pd.DataFrame:
     raw_side = df["side"].astype(str).str.upper().to_numpy() if "side" in df.columns else np.full(len(df), "N")
     inferred_side = raw_side.copy()
 
-    # Lee-Ready quote rule fallback for neutral/unknown sides (`N`)
+    # Quote-rule fallback for neutral/hidden prints (`N`)
     neutral_mask = ~np.isin(inferred_side, ["B", "A"])
     if neutral_mask.any():
         mid = (bid_px + ask_px) / 2.0
         valid_quote = neutral_mask & np.isfinite(mid) & (ask_px > 0) & (bid_px > 0)
-        buy_mask = valid_quote & (price >= mid)
-        sell_mask = valid_quote & (price < mid)
-        inferred_side[buy_mask] = "B"
-        inferred_side[sell_mask] = "A"
+        at_or_above_ask = valid_quote & (price >= ask_px)
+        at_or_below_bid = valid_quote & (price <= bid_px)
+        inside_buy = valid_quote & ~at_or_above_ask & ~at_or_below_bid & (price >= mid)
+        inside_sell = valid_quote & ~at_or_above_ask & ~at_or_below_bid & (price < mid)
+        inferred_side[at_or_above_ask | inside_buy] = "B"
+        inferred_side[at_or_below_bid | inside_sell] = "A"
 
     mid_safe = np.where((bid_px > 0) & (ask_px > 0), (bid_px + ask_px) / 2.0, np.nan)
     spread_bps = np.where(
@@ -98,6 +106,7 @@ def normalize_tbbo_dataframe(raw_df: pd.DataFrame, symbol: str) -> pd.DataFrame:
         {
             "ts_event_ns": np.asarray(ts_ns, dtype=np.int64),
             "symbol": symbol.upper(),
+            "venue": venue,
             "price": price,
             "size": size,
             "side": raw_side,
@@ -211,8 +220,9 @@ class DatabentoIngestor:
         self._client = db.Historical(api_key.get_secret_value())
         return self._client
 
-    def raw_dbn_path(self, symbol: str, trade_date: str) -> Path:
-        ds = self.config.databento.dataset.replace(".", "_")
+    def raw_dbn_path(self, symbol: str, trade_date: str, dataset: str | None = None) -> Path:
+        ds_name = dataset or self.config.databento.active_datasets[0]
+        ds = ds_name.replace(".", "_")
         sc = self.config.databento.schema_name
         return (
             self.config.storage.raw_dbn_dir
@@ -229,8 +239,16 @@ class DatabentoIngestor:
             / f"{symbol.upper()}.parquet"
         )
 
+    def _uncached_datasets(self, symbol: str, trade_date: str) -> list[str]:
+        sc = self.config.databento.schema_name
+        return [
+            ds
+            for ds in self.config.databento.active_datasets
+            if not self.manifest.is_cached(ds, sc, symbol, trade_date)
+        ]
+
     def estimate_batch(self, candidates: list[GapperCandidate]) -> list[CostEstimate]:
-        """Run Databento metadata cost + size checks without downloading ticks."""
+        """Run Databento metadata cost + size checks across all configured venues."""
         db_cfg = self.config.databento
         raw_estimates: list[tuple[str, str, int, float, bool]] = []
         client: Any | None = None
@@ -238,7 +256,8 @@ class DatabentoIngestor:
         for cand in sorted(candidates, key=lambda c: c.priority_rank):
             sym = cand.symbol.upper()
             dt = cand.trade_date
-            if self.manifest.is_cached(db_cfg.dataset, db_cfg.schema_name, sym, dt):
+            missing_ds = self._uncached_datasets(sym, dt)
+            if not missing_ds:
                 raw_estimates.append((sym, dt, 0, 0.0, True))
                 continue
 
@@ -248,27 +267,30 @@ class DatabentoIngestor:
             start_utc, end_utc = session_window_utc(
                 dt, db_cfg.session_start_et, db_cfg.session_end_et, self.config.timezone
             )
-            est_cost = float(
-                client.metadata.get_cost(
-                    dataset=db_cfg.dataset,
-                    symbols=[sym],
-                    schema=db_cfg.schema_name,
-                    stype_in=db_cfg.stype_in,
-                    start=start_utc,
-                    end=end_utc,
+            total_cost = 0.0
+            total_bytes = 0
+            for ds in missing_ds:
+                total_cost += float(
+                    client.metadata.get_cost(
+                        dataset=ds,
+                        symbols=[sym],
+                        schema=db_cfg.schema_name,
+                        stype_in=db_cfg.stype_in,
+                        start=start_utc,
+                        end=end_utc,
+                    )
                 )
-            )
-            billable_bytes = int(
-                client.metadata.get_billable_size(
-                    dataset=db_cfg.dataset,
-                    symbols=[sym],
-                    schema=db_cfg.schema_name,
-                    stype_in=db_cfg.stype_in,
-                    start=start_utc,
-                    end=end_utc,
+                total_bytes += int(
+                    client.metadata.get_billable_size(
+                        dataset=ds,
+                        symbols=[sym],
+                        schema=db_cfg.schema_name,
+                        stype_in=db_cfg.stype_in,
+                        start=start_utc,
+                        end=end_utc,
+                    )
                 )
-            )
-            raw_estimates.append((sym, dt, billable_bytes, est_cost, False))
+            raw_estimates.append((sym, dt, total_bytes, total_cost, False))
 
         budget = db_cfg.budget
         return evaluate_budget_guardrails(
@@ -278,16 +300,22 @@ class DatabentoIngestor:
             max_per_run_usd=budget.max_cost_per_run_usd,
             max_total_spend_usd=budget.max_total_spend_usd,
             already_spent_usd=self.manifest.total_spent_usd(),
-            dataset=db_cfg.dataset,
+            dataset=db_cfg.bundle_name,
             schema_name=db_cfg.schema_name,
         )
+
+    def _merge_venue_frames(self, frames: list[pd.DataFrame], symbol: str) -> pd.DataFrame:
+        non_empty = [f for f in frames if not f.empty]
+        if not non_empty:
+            return normalize_tbbo_dataframe(pd.DataFrame(), symbol)
+        return pd.concat(non_empty, ignore_index=True).sort_values("ts_event_ns").reset_index(drop=True)
 
     def download_approved(
         self,
         candidates: list[GapperCandidate],
         execute: bool = False,
     ) -> list[CostEstimate]:
-        """Dry-run by default (`execute=False`); downloads approved items when `execute=True`."""
+        """Dry-run by default (`execute=False`); downloads & merges approved venues when `execute=True`."""
         estimates = self.estimate_batch(candidates)
         if not execute:
             return estimates
@@ -299,59 +327,94 @@ class DatabentoIngestor:
             if not est.approved or est.already_cached:
                 continue
 
-            raw_path = self.raw_dbn_path(est.symbol, est.trade_date)
             pq_path = self.parquet_path(est.symbol, est.trade_date)
-            raw_path.parent.mkdir(parents=True, exist_ok=True)
             pq_path.parent.mkdir(parents=True, exist_ok=True)
-
             start_utc, end_utc = session_window_utc(
                 est.trade_date,
                 db_cfg.session_start_et,
                 db_cfg.session_end_et,
                 self.config.timezone,
             )
-            data = client.timeseries.get_range(
-                dataset=db_cfg.dataset,
-                symbols=[est.symbol],
-                schema=db_cfg.schema_name,
-                stype_in=db_cfg.stype_in,
-                start=start_utc,
-                end=end_utc,
-                path=str(raw_path),
-            )
-            raw_df = data.to_df()
-            norm_df = normalize_tbbo_dataframe(raw_df, est.symbol)
-            norm_df.to_parquet(pq_path, index=False)
 
-            self.manifest.record_download(
-                dataset=db_cfg.dataset,
-                schema_name=db_cfg.schema_name,
-                symbol=est.symbol,
-                trade_date=est.trade_date,
-                raw_dbn_path=raw_path,
-                parquet_path=pq_path,
-                estimated_cost_usd=est.estimated_cost_usd,
-                billable_bytes=est.billable_bytes,
-                row_count=len(norm_df),
-            )
+            venue_frames: list[pd.DataFrame] = []
+            for ds in db_cfg.active_datasets:
+                raw_path = self.raw_dbn_path(est.symbol, est.trade_date, dataset=ds)
+                raw_path.parent.mkdir(parents=True, exist_ok=True)
+                if self.manifest.is_cached(ds, db_cfg.schema_name, est.symbol, est.trade_date) and raw_path.exists():
+                    import databento as db
+
+                    store = db.DBNStore.from_file(str(raw_path))
+                    venue_frames.append(normalize_tbbo_dataframe(store.to_df(), est.symbol, venue=ds))
+                    continue
+
+                ds_cost = float(
+                    client.metadata.get_cost(
+                        dataset=ds,
+                        symbols=[est.symbol],
+                        schema=db_cfg.schema_name,
+                        stype_in=db_cfg.stype_in,
+                        start=start_utc,
+                        end=end_utc,
+                    )
+                )
+                ds_bytes = int(
+                    client.metadata.get_billable_size(
+                        dataset=ds,
+                        symbols=[est.symbol],
+                        schema=db_cfg.schema_name,
+                        stype_in=db_cfg.stype_in,
+                        start=start_utc,
+                        end=end_utc,
+                    )
+                )
+                data = client.timeseries.get_range(
+                    dataset=ds,
+                    symbols=[est.symbol],
+                    schema=db_cfg.schema_name,
+                    stype_in=db_cfg.stype_in,
+                    start=start_utc,
+                    end=end_utc,
+                    path=str(raw_path),
+                )
+                norm_venue = normalize_tbbo_dataframe(data.to_df(), est.symbol, venue=ds)
+                venue_frames.append(norm_venue)
+                self.manifest.record_download(
+                    dataset=ds,
+                    schema_name=db_cfg.schema_name,
+                    symbol=est.symbol,
+                    trade_date=est.trade_date,
+                    raw_dbn_path=raw_path,
+                    parquet_path=pq_path,
+                    estimated_cost_usd=ds_cost,
+                    billable_bytes=ds_bytes,
+                    row_count=len(norm_venue),
+                )
+
+            merged = self._merge_venue_frames(venue_frames, est.symbol)
+            merged.to_parquet(pq_path, index=False)
 
         return estimates
 
     def load_cached_ticks(self, symbol: str, trade_date: str) -> pd.DataFrame:
-        """Load cached ticks from Parquet (or re-normalize from raw `.dbn.zst` without API calls)."""
+        """Load cached merged ticks from Parquet (or re-merge from raw `.dbn.zst` files)."""
         pq_path = self.parquet_path(symbol, trade_date)
         if pq_path.exists():
             return pd.read_parquet(pq_path)
 
-        raw_path = self.raw_dbn_path(symbol, trade_date)
-        if raw_path.exists():
-            import databento as db
+        venue_frames: list[pd.DataFrame] = []
+        for ds in self.config.databento.active_datasets:
+            raw_path = self.raw_dbn_path(symbol, trade_date, dataset=ds)
+            if raw_path.exists():
+                import databento as db
 
-            store = db.DBNStore.from_file(str(raw_path))
-            norm_df = normalize_tbbo_dataframe(store.to_df(), symbol)
+                store = db.DBNStore.from_file(str(raw_path))
+                venue_frames.append(normalize_tbbo_dataframe(store.to_df(), symbol, venue=ds))
+
+        if venue_frames:
+            merged = self._merge_venue_frames(venue_frames, symbol)
             pq_path.parent.mkdir(parents=True, exist_ok=True)
-            norm_df.to_parquet(pq_path, index=False)
-            return norm_df
+            merged.to_parquet(pq_path, index=False)
+            return merged
 
         raise FileNotFoundError(
             f"No cached ticks found locally for {symbol.upper()} on {trade_date}."

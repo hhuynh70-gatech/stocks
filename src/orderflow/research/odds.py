@@ -2,28 +2,31 @@
 
 from __future__ import annotations
 
+from collections import deque
+
 import numpy as np
 import pandas as pd
 
+SCORE_BUCKET_LABELS = [
+    "Strong Bear (-100 to -40)",
+    "Mild Bear (-40 to -10)",
+    "Neutral (-10 to +10)",
+    "Mild Bull (+10 to +40)",
+    "Strong Bull (+40 to +100)",
+]
+
 
 def score_bucket_series(scores: pd.Series) -> pd.Series:
-    """Bucket normalized Order Flow Scores (-100..+100) into interpretable regimes."""
+    """Bucket normalized Order Flow Scores (-100..+100) into ordered readable regimes."""
     bins = [-100.01, -40.0, -10.0, 10.0, 40.0, 100.01]
-    labels = [
-        "1_strong_bear (-100..-40)",
-        "2_mild_bear (-40..-10)",
-        "3_neutral (-10..10)",
-        "4_mild_bull (10..40)",
-        "5_strong_bull (40..100)",
-    ]
-    return pd.cut(scores.astype(float), bins=bins, labels=labels).astype(str)
+    return pd.cut(scores.astype(float), bins=bins, labels=SCORE_BUCKET_LABELS)
 
 
 def attach_forward_outcomes(
     bars_df: pd.DataFrame,
     horizons_sec: list[int],
 ) -> pd.DataFrame:
-    """Attach forward return, Long MFE/MAE, and Short MFE/MAE over future time horizons."""
+    """Attach forward return, Long MFE/MAE, and Short MFE/MAE in O(N) time per horizon."""
     if bars_df.empty:
         return bars_df.copy()
 
@@ -42,17 +45,37 @@ def attach_forward_outcomes(
         short_mfe = np.full(n, np.nan, dtype=float)
         short_mae = np.full(n, np.nan, dtype=float)
 
+        # Sliding window [i + 1, j_end) with monotonic deques for O(N) max(high) & min(low)
+        max_dq: deque[int] = deque()
+        min_dq: deque[int] = deque()
+        j_end = 1
+
         for i in range(n - 1):
-            entry = close_px[i]
-            if entry <= 0:
-                continue
             cutoff_ns = end_ns[i] + h_ns
-            # Find last future bar starting/ending within cutoff
-            j_end = int(np.searchsorted(end_ns, cutoff_ns, side="right"))
-            if j_end <= i + 1:
+            while j_end < n and end_ns[j_end] <= cutoff_ns:
+                hi_val = high_px[j_end]
+                while max_dq and high_px[max_dq[-1]] <= hi_val:
+                    max_dq.pop()
+                max_dq.append(j_end)
+
+                lo_val = low_px[j_end]
+                while min_dq and low_px[min_dq[-1]] >= lo_val:
+                    min_dq.pop()
+                min_dq.append(j_end)
+
+                j_end += 1
+
+            while max_dq and max_dq[0] <= i:
+                max_dq.popleft()
+            while min_dq and min_dq[0] <= i:
+                min_dq.popleft()
+
+            entry = close_px[i]
+            if entry <= 0 or j_end <= i + 1 or not max_dq or not min_dq:
                 continue
-            future_high = float(np.max(high_px[i + 1 : j_end]))
-            future_low = float(np.min(low_px[i + 1 : j_end]))
+
+            future_high = float(high_px[max_dq[0]])
+            future_low = float(low_px[min_dq[0]])
             future_close = float(close_px[j_end - 1])
 
             fwd_ret[i] = ((future_close - entry) / entry) * 100.0

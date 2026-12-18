@@ -36,6 +36,7 @@ def _candidates_from_csv(path: Path, cfg) -> list[GapperCandidate]:
                 high_price=float(row.get("high_price") or 0.0),
                 close_price=float(row.get("close_price") or 0.0),
                 volume=int(row.get("volume") or 0),
+                dollar_volume=float(row.get("dollar_volume") or 0.0),
                 gain_pct=float(row.get("gain_pct") or 0.0),
                 gain_tier=GainTier(row.get("gain_tier") or GainTier.MANUAL.value),
                 float_shares=(
@@ -69,6 +70,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_ingest = sub.add_parser("ingest", help="Cost-check or download Databento tbbo ticks")
     p_ingest.add_argument("--watchlist", type=Path, required=True, help="Screened CSV or watchlist CSV")
+    p_ingest.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Optional max number of top-ranked candidates to check/download",
+    )
     p_ingest.add_argument(
         "--execute",
         action="store_true",
@@ -104,9 +111,10 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"Databento budget: spent ${manifest.total_spent_usd():.4f} / "
             f"${cfg.databento.budget.max_total_spend_usd:.2f} cap "
-            f"(dataset={cfg.databento.dataset}, schema={cfg.databento.schema_name})"
+            f"(datasets={cfg.databento.bundle_name} [{len(cfg.databento.active_datasets)} venues], schema={cfg.databento.schema_name})"
         )
-        print(f"QuestDB reachable: {qdb.health_check()}")
+        qdb_ok, qdb_msg = qdb.health_detail()
+        print(f"QuestDB reachable: {qdb_ok} ({qdb_msg})")
         return 0
 
     if args.command == "screen":
@@ -122,11 +130,26 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Screened {len(cands)} candidates -> {out_path}")
         if cands:
             preview = pd.DataFrame([c.model_dump(mode="json") for c in cands[:15]])
-            print(preview[["priority_rank", "trade_date", "symbol", "gain_pct", "gain_tier", "float_tier", "volume"]].to_string(index=False))
+            print(
+                preview[
+                    [
+                        "priority_rank",
+                        "trade_date",
+                        "symbol",
+                        "gain_pct",
+                        "gain_tier",
+                        "float_tier",
+                        "volume",
+                        "dollar_volume",
+                    ]
+                ].to_string(index=False)
+            )
         return 0
 
     if args.command == "ingest":
         cands = _candidates_from_csv(args.watchlist, cfg)
+        if args.limit is not None and args.limit > 0:
+            cands = sorted(cands, key=lambda c: c.priority_rank)[: args.limit]
         ingestor = DatabentoIngestor(cfg)
         estimates = ingestor.download_approved(cands, execute=bool(args.execute))
         df = pd.DataFrame([e.model_dump(mode="json") for e in estimates])

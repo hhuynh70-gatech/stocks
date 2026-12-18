@@ -8,6 +8,7 @@ QuestDB's designated `ts` (`TIMESTAMP`) column for `SAMPLE BY` and `ASOF JOIN`.
 
 from __future__ import annotations
 
+import math
 import socket
 from typing import Any
 
@@ -67,6 +68,25 @@ def _escape_ilp_tag(val: str) -> str:
     return str(val).replace(" ", "\\ ").replace(",", "\\,").replace("=", "\\=")
 
 
+def _build_ilp_line(
+    table: str,
+    tags: dict[str, str],
+    int_fields: dict[str, int],
+    float_fields: dict[str, float],
+    ts_ns: int,
+) -> str:
+    """Format an ILP line, omitting non-finite float fields so QuestDB stores NULL cleanly."""
+    tag_part = ",".join(f"{k}={_escape_ilp_tag(v)}" for k, v in tags.items())
+    fields: list[str] = [f"{k}={int(v)}i" for k, v in int_fields.items()]
+    for k, v in float_fields.items():
+        if v is not None:
+            fv = float(v)
+            if math.isfinite(fv):
+                fields.append(f"{k}={fv}")
+    field_part = ",".join(fields)
+    return f"{table},{tag_part} {field_part} {int(ts_ns)}\n"
+
+
 class QuestDBClient:
     """Lightweight QuestDB client using REST SQL + ILP TCP sockets."""
 
@@ -80,12 +100,18 @@ class QuestDBClient:
     def base_url(self) -> str:
         return f"http://{self.host}:{self.http_port}"
 
-    def health_check(self) -> bool:
+    def health_detail(self) -> tuple[bool, str]:
         try:
             resp = requests.get(f"{self.base_url}/exec", params={"query": "SELECT 1"}, timeout=2.0)
-            return resp.status_code == 200
-        except requests.RequestException:
-            return False
+            if resp.status_code == 200:
+                return True, "ok"
+            return False, f"HTTP {resp.status_code}: {resp.text[:120]}"
+        except requests.RequestException as exc:
+            return False, str(exc)
+
+    def health_check(self) -> bool:
+        ok, _ = self.health_detail()
+        return ok
 
     def execute_sql(self, sql: str) -> dict[str, Any]:
         resp = requests.get(
@@ -118,25 +144,32 @@ class QuestDBClient:
             return 0
         self.ensure_schema()
         lines: list[str] = []
-        sym_tag = _escape_ilp_tag(symbol)
-        date_tag = _escape_ilp_tag(trade_date)
 
         for row in ticks_df.itertuples(index=False):
-            side_tag = _escape_ilp_tag(getattr(row, "side", "N"))
-            inf_tag = _escape_ilp_tag(getattr(row, "inferred_side", side_tag))
+            side_tag = str(getattr(row, "side", "N"))
+            inf_tag = str(getattr(row, "inferred_side", side_tag))
             ts_ns = int(row.ts_event_ns)
-            line = (
-                f"tbbo_ticks,symbol={sym_tag},trade_date={date_tag},"
-                f"side={side_tag},inferred_side={inf_tag} "
-                f"price={float(row.price)},"
-                f"size={int(row.size)}i,"
-                f"bid_px={float(row.bid_px)},"
-                f"ask_px={float(row.ask_px)},"
-                f"bid_sz={int(row.bid_sz)}i,"
-                f"ask_sz={int(row.ask_sz)}i,"
-                f"spread_bps={float(row.spread_bps)},"
-                f"ts_event_ns={ts_ns}i "
-                f"{ts_ns}\n"
+            line = _build_ilp_line(
+                table="tbbo_ticks",
+                tags={
+                    "symbol": symbol,
+                    "trade_date": trade_date,
+                    "side": side_tag,
+                    "inferred_side": inf_tag,
+                },
+                int_fields={
+                    "size": int(row.size),
+                    "bid_sz": int(row.bid_sz),
+                    "ask_sz": int(row.ask_sz),
+                    "ts_event_ns": ts_ns,
+                },
+                float_fields={
+                    "price": float(row.price),
+                    "bid_px": float(row.bid_px),
+                    "ask_px": float(row.ask_px),
+                    "spread_bps": float(row.spread_bps),
+                },
+                ts_ns=ts_ns,
             )
             lines.append(line)
 
@@ -150,30 +183,37 @@ class QuestDBClient:
         lines: list[str] = []
         for row in states_df.itertuples(index=False):
             ts_ns = int(row.end_ns)
-            line = (
-                f"market_states,symbol={_escape_ilp_tag(row.symbol)},"
-                f"trade_date={_escape_ilp_tag(row.trade_date)},"
-                f"detector_id={_escape_ilp_tag(row.detector_id)},"
-                f"state_label={_escape_ilp_tag(row.state_label)} "
-                f"bar_index={int(row.bar_index)}i,"
-                f"open_price={float(row.open_price)},"
-                f"high_price={float(row.high_price)},"
-                f"low_price={float(row.low_price)},"
-                f"close_price={float(row.close_price)},"
-                f"volume={int(row.volume)}i,"
-                f"buy_volume={int(row.buy_volume)}i,"
-                f"sell_volume={int(row.sell_volume)}i,"
-                f"trade_count={int(row.trade_count)}i,"
-                f"orderflow_score={float(row.orderflow_score)},"
-                f"cvd={float(row.cvd)},"
-                f"delta_ratio={float(row.delta_ratio)},"
-                f"aggression_imbalance={float(row.aggression_imbalance)},"
-                f"sweep_imbalance={float(row.sweep_imbalance)},"
-                f"trade_velocity={float(row.trade_velocity)},"
-                f"avg_spread_bps={float(row.avg_spread_bps)},"
-                f"start_ns={int(row.start_ns)}i,"
-                f"end_ns={ts_ns}i "
-                f"{ts_ns}\n"
+            line = _build_ilp_line(
+                table="market_states",
+                tags={
+                    "symbol": str(row.symbol),
+                    "trade_date": str(row.trade_date),
+                    "detector_id": str(row.detector_id),
+                    "state_label": str(row.state_label),
+                },
+                int_fields={
+                    "bar_index": int(row.bar_index),
+                    "volume": int(row.volume),
+                    "buy_volume": int(row.buy_volume),
+                    "sell_volume": int(row.sell_volume),
+                    "trade_count": int(row.trade_count),
+                    "start_ns": int(row.start_ns),
+                    "end_ns": ts_ns,
+                },
+                float_fields={
+                    "open_price": float(row.open_price),
+                    "high_price": float(row.high_price),
+                    "low_price": float(row.low_price),
+                    "close_price": float(row.close_price),
+                    "orderflow_score": float(row.orderflow_score),
+                    "cvd": float(row.cvd),
+                    "delta_ratio": float(row.delta_ratio),
+                    "aggression_imbalance": float(row.aggression_imbalance),
+                    "sweep_imbalance": float(row.sweep_imbalance),
+                    "trade_velocity": float(row.trade_velocity),
+                    "avg_spread_bps": float(row.avg_spread_bps),
+                },
+                ts_ns=ts_ns,
             )
             lines.append(line)
 
@@ -193,9 +233,9 @@ class QuestDBClient:
         return (
             "SELECT t.ts, t.price, t.size, t.inferred_side, "
             "s.state_label, s.orderflow_score "
-            "FROM tbbo_ticks t "
-            "ASOF JOIN market_states s ON (symbol) "
-            f"WHERE t.symbol = '{symbol}' AND t.trade_date = '{trade_date}' "
-            f"AND s.detector_id = '{detector_id}' "
+            f"FROM (SELECT * FROM tbbo_ticks WHERE symbol = '{symbol}' AND trade_date = '{trade_date}') t "
+            f"ASOF JOIN (SELECT * FROM market_states WHERE symbol = '{symbol}' "
+            f"AND trade_date = '{trade_date}' AND detector_id = '{detector_id}') s "
+            "ON (symbol) "
             "LIMIT 200;"
         )

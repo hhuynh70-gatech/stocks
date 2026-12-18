@@ -103,16 +103,18 @@ def screen_from_daily_bars(
     df = df[df["prev_close"] > 0]
 
     df["gain_pct"] = ((df["high"] - df["prev_close"]) / df["prev_close"]) * 100.0
+    df["dollar_volume"] = df["close"] * df["volume"]
 
     if target_dates is not None:
         target_set = set(target_dates)
         df = df[df["trade_date"].isin(target_set)]
 
-    # Pre-filter by price, volume, and minimum gain tier before calling float lookup
+    # Pre-filter by price, volume, dollar volume (> $1M default), and minimum gain tier
     df = df[
         (df["prev_close"] >= cfg.min_price_usd)
         & (df["prev_close"] <= cfg.max_price_usd)
         & (df["volume"] >= cfg.min_daily_volume)
+        & (df["dollar_volume"] > cfg.min_dollar_volume)
         & (df["gain_pct"] >= cfg.gain_tiers_pct.tier_3)
     ]
 
@@ -146,6 +148,7 @@ def screen_from_daily_bars(
             high_price=float(row.high),
             close_price=float(row.close),
             volume=int(row.volume),
+            dollar_volume=round(float(row.dollar_volume), 2),
             gain_pct=round(float(row.gain_pct), 2),
             gain_tier=gain_tier,
             float_shares=fl_shares,

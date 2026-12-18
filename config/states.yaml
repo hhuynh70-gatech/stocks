@@ -22,10 +22,12 @@ rule_states:
 unsupervised_states:
   enabled: true
   n_regimes: 4
+  sticky_kappa: 2.0
   random_state: 42
   features:
-    - "return_pct"
-    - "range_pct"
-    - "delta_ratio"
-    - "log_volume"
-    - "trade_velocity"
+    - "signed_tape_speed"
+    - "tape_acceleration"
+    - "flow_trend"
+    - "price_trend_pct"
+    - "effort_vs_result"
+    - "speed_rel"

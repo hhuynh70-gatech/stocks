@@ -72,6 +72,14 @@ class TestStatesAndOddsPipeline(unittest.TestCase):
             self.assertIn("uptrending", states_seen)
             self.assertIn("downtrending", states_seen)
 
+            ml_10s = segments[segments["detector_id"] == "ml_10s"]
+            ml_states = set(ml_10s["state_label"].unique())
+            self.assertIn("bull_tape_surge", ml_states)
+            self.assertIn("bear_tape_flush", ml_states)
+            bull_mean = ml_10s[ml_10s["state_label"] == "bull_tape_surge"]["orderflow_score"].mean()
+            bear_mean = ml_10s[ml_10s["state_label"] == "bear_tape_flush"]["orderflow_score"].mean()
+            self.assertGreater(bull_mean, bear_mean)
+
             odds = pipeline.summarize_odds(segments, horizon_sec=60)
             self.assertFalse(odds.empty)
             self.assertIn("long_win_rate_pct", odds.columns)

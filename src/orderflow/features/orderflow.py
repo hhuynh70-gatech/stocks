@@ -32,11 +32,21 @@ def compute_orderflow_features(
     delta = buy_vol - sell_vol
     cvd = np.cumsum(delta)
 
-    delta_ratio = np.where(vol > 0, delta / vol, 0.0)
-    aggression_imbalance = np.where(trades > 0, (buy_trades - sell_trades) / trades, 0.0)
+    delta_ratio = np.divide(delta, vol, out=np.zeros_like(vol, dtype=float), where=vol > 0)
+    aggression_imbalance = np.divide(
+        buy_trades - sell_trades,
+        trades,
+        out=np.zeros_like(trades, dtype=float),
+        where=trades > 0,
+    )
 
     sweep_total = buy_sweep + sell_sweep
-    sweep_imbalance = np.where(sweep_total > 0, (buy_sweep - sell_sweep) / sweep_total, 0.0)
+    sweep_imbalance = np.divide(
+        buy_sweep - sell_sweep,
+        sweep_total,
+        out=np.zeros_like(sweep_total, dtype=float),
+        where=sweep_total > 0,
+    )
 
     # CVD slope normalized by rolling volume so score stays comparable across float/price tiers
     cvd_s = pd.Series(cvd)
@@ -49,7 +59,8 @@ def compute_orderflow_features(
     vel_mean = vel_s.rolling(20, min_periods=1).mean()
     vel_std = vel_s.rolling(20, min_periods=2).std().fillna(1.0).clip(lower=1e-6)
     vel_z = ((vel_s - vel_mean) / vel_std).fillna(0.0).to_numpy()
-    signed_vel_norm = np.tanh(vel_z / 2.0) * np.sign(delta_ratio)
+    # Only amplify velocity when tape is faster than recent average (vel_z > 0)
+    signed_vel_norm = np.tanh(np.maximum(vel_z, 0.0) / 2.0) * np.sign(delta_ratio)
 
     weight_sum = (
         w.delta_ratio
@@ -79,15 +90,35 @@ def compute_orderflow_features(
     df["trade_velocity"] = trade_velocity
     df["orderflow_score"] = np.round(orderflow_score, 2)
 
-    # Bar return & range helpers for state detection & ML clustering
+    # Bar return, range & directional tape speed/trend/absorption features for HMM & rules
     prev_close = df["close_price"].shift(1).fillna(df["open_price"])
-    df["return_pct"] = np.where(
+    return_pct = np.where(
         prev_close > 0, ((df["close_price"] - prev_close) / prev_close) * 100.0, 0.0
     )
+    df["return_pct"] = return_pct
     df["range_pct"] = np.where(
         df["low_price"] > 0,
         ((df["high_price"] - df["low_price"]) / df["low_price"]) * 100.0,
         0.0,
     )
     df["log_volume"] = np.log1p(np.maximum(vol, 0.0))
+
+    log_vel = np.log1p(np.maximum(trade_velocity, 0.0))
+    log_vel_base = pd.Series(log_vel).rolling(30, min_periods=1).mean().clip(lower=1e-6).to_numpy()
+    speed_rel = log_vel / log_vel_base
+    signed_tape_speed = np.tanh((speed_rel - 0.5) * delta_ratio * 2.0)
+    tape_accel = pd.Series(signed_tape_speed).diff(3).fillna(0.0).to_numpy()
+
+    flow_trend = pd.Series(orderflow_score / 100.0).ewm(span=5, adjust=False).mean().to_numpy()
+    ema5 = df["close_price"].astype(float).ewm(span=5, adjust=False).mean()
+    ema5_prev = ema5.shift(3).fillna(ema5.iloc[0])
+    price_trend_pct = np.where(ema5_prev > 0, ((ema5 - ema5_prev) / ema5_prev) * 100.0, 0.0)
+    effort_vs_result = np.tanh(delta_ratio - np.tanh(return_pct / 1.5))
+
+    df["speed_rel"] = np.round(speed_rel, 4)
+    df["signed_tape_speed"] = np.round(signed_tape_speed, 4)
+    df["tape_acceleration"] = np.round(tape_accel, 4)
+    df["flow_trend"] = np.round(flow_trend, 4)
+    df["price_trend_pct"] = np.round(price_trend_pct, 4)
+    df["effort_vs_result"] = np.round(effort_vs_result, 4)
     return df

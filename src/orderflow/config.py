@@ -129,6 +129,16 @@ class DatabentoConfig(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     dataset: str = "EQUS.MINI"
+    datasets: list[str] = Field(
+        default_factory=lambda: [
+            "ARCX.PILLAR",
+            "EDGX.PITCH",
+            "XNAS.ITCH",
+            "BATS.PITCH",
+            "MEMX.MEMOIR",
+            "XNYS.PILLAR",
+        ]
+    )
     schema_name: str = Field(default="tbbo", validation_alias=AliasChoices("schema", "schema_name"))
     stype_in: str = "raw_symbol"
     session_start_et: str = "04:00:00"
@@ -138,6 +148,15 @@ class DatabentoConfig(BaseModel):
     @property
     def db_schema(self) -> str:
         return self.schema_name
+
+    @property
+    def active_datasets(self) -> list[str]:
+        return self.datasets if self.datasets else [self.dataset]
+
+    @property
+    def bundle_name(self) -> str:
+        ds = self.active_datasets
+        return ds[0] if len(ds) == 1 else "US_LIT_MERGED"
 
 
 class GainTiersConfig(BaseModel):
@@ -158,13 +177,14 @@ class ScreenerConfig(BaseModel):
     min_price_usd: float = 0.50
     max_price_usd: float = 100.00
     min_daily_volume: int = 500_000
+    min_dollar_volume: float = 1_000_000.0
     float_limits: FloatLimitsConfig = Field(default_factory=FloatLimitsConfig)
     max_candidates_per_day: int = 20
     daily_lookback_days: int = 60
 
 
 class BarsConfig(BaseModel):
-    timeframes: list[str] = Field(default_factory=lambda: ["10s", "1m", "5m"])
+    timeframes: list[str] = Field(default_factory=lambda: ["10s", "1m", "5m", "15m"])
     volume_bar_shares: int = 25_000
     tick_bar_trades: int = 250
 
@@ -195,14 +215,16 @@ class RuleStatesConfig(BaseModel):
 class UnsupervisedStatesConfig(BaseModel):
     enabled: bool = True
     n_regimes: int = 4
+    sticky_kappa: float = 2.0
     random_state: int = 42
     features: list[str] = Field(
         default_factory=lambda: [
-            "return_pct",
-            "range_pct",
-            "delta_ratio",
-            "log_volume",
-            "trade_velocity",
+            "signed_tape_speed",
+            "tape_acceleration",
+            "flow_trend",
+            "price_trend_pct",
+            "effort_vs_result",
+            "speed_rel",
         ]
     )
 

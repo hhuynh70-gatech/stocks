@@ -63,6 +63,23 @@ class TestScreenerPriority(unittest.TestCase):
             self.assertEqual(cands[0].gain_tier, GainTier.TIER_70_PLUS)
             self.assertEqual(cands[0].float_tier, FloatTier.NANO)
 
+    def test_min_dollar_volume_over_one_million_filter(self) -> None:
+        cfg = ScreenerConfig()
+        bars = pd.DataFrame(
+            [
+                {"symbol": "THIN", "trade_date": "2025-12-09", "open": 0.6, "high": 0.65, "low": 0.55, "close": 0.60, "volume": 100_000},
+                {"symbol": "LIQUID", "trade_date": "2025-12-09", "open": 1.0, "high": 1.1, "low": 0.9, "close": 1.00, "volume": 100_000},
+                # THIN: +100%, share vol 800k (>=500k) BUT dollar vol = 0.70 * 800k = $560k (<= $1M) -> Excluded
+                {"symbol": "THIN", "trade_date": "2025-12-10", "open": 0.8, "high": 1.20, "low": 0.65, "close": 0.70, "volume": 800_000},
+                # LIQUID: +100%, share vol 800k, dollar vol = 1.50 * 800k = $1.2M (> $1M) -> Included
+                {"symbol": "LIQUID", "trade_date": "2025-12-10", "open": 1.2, "high": 2.00, "low": 1.15, "close": 1.50, "volume": 800_000},
+            ]
+        )
+        floats = {"THIN": 500_000.0, "LIQUID": 500_000.0}
+        cands = screen_from_daily_bars(bars, lambda s: floats.get(s), cfg, target_dates=["2025-12-10"])
+        self.assertEqual([c.symbol for c in cands], ["LIQUID"])
+        self.assertGreater(cands[0].dollar_volume, 1_000_000.0)
+
 
 if __name__ == "__main__":
     unittest.main()

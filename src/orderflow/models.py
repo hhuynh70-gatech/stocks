@@ -31,6 +31,7 @@ class GapperCandidate(BaseModel):
     high_price: float
     close_price: float
     volume: int
+    dollar_volume: float = 0.0
     gain_pct: float
     gain_tier: GainTier
     float_shares: float | None = None

@@ -12,8 +12,14 @@ storage:
   manifest_db_path: "data/manifest.sqlite"
 
 databento:
-  # Consolidated US Equities dataset (verify exact available dataset on your plan via `orderflow datasets`)
-  dataset: "EQUS.MINI"
+  # Merged lit US Equities venues for full price accuracy + native B/A aggressor flags
+  datasets:
+    - "ARCX.PILLAR"
+    - "EDGX.PITCH"
+    - "XNAS.ITCH"
+    - "BATS.PITCH"
+    - "MEMX.MEMOIR"
+    - "XNYS.PILLAR"
   schema: "tbbo"
   stype_in: "raw_symbol"
   # Full extended day: premarket + RTH + after-hours
@@ -36,6 +42,7 @@ screener:
   min_price_usd: 0.50
   max_price_usd: 100.00
   min_daily_volume: 500000
+  min_dollar_volume: 1000000.0
   # Float rules:
   # - nano: <= 1M (super priority)
   # - low: <= 20M (priority)
@@ -53,6 +60,7 @@ bars:
     - "10s"
     - "1m"
     - "5m"
+    - "15m"
   volume_bar_shares: 25000
   tick_bar_trades: 250
 
