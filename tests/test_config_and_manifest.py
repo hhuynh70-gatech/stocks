@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from orderflow.config import SecretsConfig, load_config
 from orderflow.data.manifest import DownloadManifest
@@ -16,7 +18,8 @@ class TestConfigAndManifest(unittest.TestCase):
                 "DATABENTO_API_KEY=db-secret123456\nALPACA_API_KEY=PKTEST9999\n",
                 encoding="utf-8",
             )
-            secrets = SecretsConfig.from_env(env_path)
+            with mock.patch.dict(os.environ, {}, clear=True):
+                secrets = SecretsConfig.from_env(env_path)
             summary = secrets.masked_summary()
             self.assertNotIn("secret123456", str(summary))
             self.assertEqual(summary["databento_api_key"], "db-...456")

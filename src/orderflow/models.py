@@ -17,8 +17,23 @@ class GainTier(str, Enum):
 class FloatTier(str, Enum):
     NANO = "nano_<1M"
     LOW = "low_1M_20M"
+    MEDIUM = "medium_20M_100M"
     MEDIUM_HIGH_VOL = "medium_20M_100M_high_vol"
     UNKNOWN = "unknown"
+
+
+class PremarketScanRow(BaseModel):
+    """A premarket spiker row emitted by the 6pm ET premarket scanner."""
+
+    trade_date: str  # YYYY-MM-DD (ET)
+    symbol: str
+    prev_close: float
+    premarket_high: float
+    premarket_gain_pct: float
+    premarket_volume: int
+    float_shares: float | None = None
+    float_tier: FloatTier = FloatTier.UNKNOWN
+    source: str = "alpaca_sip"
 
 
 class GapperCandidate(BaseModel):
