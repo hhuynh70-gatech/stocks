@@ -39,6 +39,10 @@ class SecretsConfig(BaseModel):
     alpaca_secret_key: SecretStr | None = None
     alpaca_paper: bool = True
     fmp_api_key: SecretStr | None = None
+    massive_api_key: SecretStr | None = None
+    google_service_account_json: SecretStr | None = None
+    google_sheet_id: str | None = None
+    sec_user_agent: str | None = None
     questdb_host: str = "127.0.0.1"
     questdb_http_port: int = 9000
     questdb_ilp_port: int = 9009
@@ -64,6 +68,10 @@ class SecretsConfig(BaseModel):
             alpaca_secret_key=secret("ALPACA_SECRET_KEY"),
             alpaca_paper=(get("ALPACA_PAPER", "true") or "true").lower() == "true",
             fmp_api_key=secret("FMP_API_KEY"),
+            massive_api_key=secret("MASSIVE_API_KEY"),
+            google_service_account_json=secret("GOOGLE_SERVICE_ACCOUNT_JSON"),
+            google_sheet_id=get("GOOGLE_SHEET_ID"),
+            sec_user_agent=get("SEC_USER_AGENT"),
             questdb_host=get("QUESTDB_HOST", "127.0.0.1") or "127.0.0.1",
             questdb_http_port=int(get("QUESTDB_HTTP_PORT", "9000") or "9000"),
             questdb_ilp_port=int(get("QUESTDB_ILP_PORT", "9009") or "9009"),
@@ -86,6 +94,9 @@ class SecretsConfig(BaseModel):
             "alpaca_api_key": mask(self.alpaca_api_key),
             "alpaca_secret_key": mask(self.alpaca_secret_key),
             "fmp_api_key": mask(self.fmp_api_key),
+            "massive_api_key": mask(self.massive_api_key),
+            "google_service_account_json": "<set>" if self.google_service_account_json else "<unset>",
+            "google_sheet_id": self.google_sheet_id or "<unset>",
             "questdb": f"{self.questdb_host}:{self.questdb_http_port} (ILP {self.questdb_ilp_port})",
         }
 
@@ -183,6 +194,23 @@ class ScreenerConfig(BaseModel):
     daily_lookback_days: int = 60
 
 
+class PremarketScannerConfig(BaseModel):
+    min_gain_pct: float = 20.0
+    min_premarket_volume: int = 50_000
+    max_float_shares: float = 100_000_000.0
+    premarket_start_et: str = "04:00"
+    premarket_end_et: str = "09:30"
+    bar_minutes: int = 30
+    feed: str = "sip"
+    float_providers: list[str] = Field(default_factory=lambda: ["yfinance", "massive", "edgar"])
+    sec_user_agent: str = "OrderFlowResearch research@orderflow.local"
+    output_dir: str = "data/processed/premarket_scans"
+    sheet_tab_name: str = "premarket_scans"
+    daily_batch_size: int = 200
+    intraday_batch_size: int = 100
+    yfinance_delay_sec: float = 1.0
+
+
 class BarsConfig(BaseModel):
     timeframes: list[str] = Field(default_factory=lambda: ["10s", "1m", "5m", "15m"])
     volume_bar_shares: int = 25_000
@@ -243,6 +271,7 @@ class AppConfig(BaseModel):
     storage: StorageConfig
     databento: DatabentoConfig
     screener: ScreenerConfig
+    premarket_scanner: PremarketScannerConfig = Field(default_factory=PremarketScannerConfig)
     bars: BarsConfig
     research: ResearchConfig
     states: StatesSettings
@@ -272,6 +301,7 @@ def load_config(
     storage = StorageConfig(**(settings_raw.get("storage") or {})).resolve_against(root)
     databento = DatabentoConfig(**(settings_raw.get("databento") or {}))
     screener = ScreenerConfig(**(settings_raw.get("screener") or {}))
+    premarket_scanner = PremarketScannerConfig(**(settings_raw.get("premarket_scanner") or {}))
     bars = BarsConfig(**(settings_raw.get("bars") or {}))
     research = ResearchConfig(**(settings_raw.get("research") or {}))
 
@@ -291,6 +321,7 @@ def load_config(
         storage=storage,
         databento=databento,
         screener=screener,
+        premarket_scanner=premarket_scanner,
         bars=bars,
         research=research,
         states=states,

@@ -55,6 +55,28 @@ screener:
   max_candidates_per_day: 20
   daily_lookback_days: 60
 
+premarket_scanner:
+  # Trigger when premarket (04:00-09:30 ET) high >= prev regular close * (1 + min_gain_pct / 100)
+  min_gain_pct: 20.0
+  min_premarket_volume: 50000
+  # Drop confirmed float > 100M; keep unknown float tagged as `unknown`
+  max_float_shares: 100000000
+  premarket_start_et: "04:00"
+  premarket_end_et: "09:30"
+  bar_minutes: 30
+  feed: "sip"
+  # yfinance first (post-split fresh), Massive batch fallback (1 call), SEC EDGAR shares_outstanding fallback
+  float_providers:
+    - "yfinance"
+    - "massive"
+    - "edgar"
+  sec_user_agent: "OrderFlowResearch research@orderflow.local"
+  output_dir: "data/processed/premarket_scans"
+  sheet_tab_name: "premarket_scans"
+  daily_batch_size: 200
+  intraday_batch_size: 100
+  yfinance_delay_sec: 1.0
+
 bars:
   timeframes:
     - "10s"

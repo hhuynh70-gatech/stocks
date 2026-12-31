@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
@@ -13,12 +15,14 @@ from orderflow.data import (
     DatabentoIngestor,
     DownloadManifest,
     HybridGapperScreener,
+    PremarketScanner,
     load_csv_watchlist,
     save_candidates_csv,
+    save_premarket_scan_csv,
 )
 from orderflow.models import FloatTier, GainTier, GapperCandidate
 from orderflow.research import ResearchPipeline
-from orderflow.storage import QuestDBClient
+from orderflow.storage import GoogleSheetsClient, QuestDBClient
 
 
 def _candidates_from_csv(path: Path, cfg) -> list[GapperCandidate]:
@@ -67,6 +71,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_screen.add_argument("--symbols", nargs="*", default=None, help="Optional subset of symbols")
     p_screen.add_argument("--allow-unknown-float", action="store_true")
     p_screen.add_argument("--out", type=Path, default=None)
+
+    p_pm = sub.add_parser(
+        "scan-premarket",
+        help="Scan premarket (04:00-09:30 ET) SIP spikes >= min_gain_pct vs prior close",
+    )
+    p_pm.add_argument("--date", default=None, help="Single trade date YYYY-MM-DD (default: today ET)")
+    p_pm.add_argument("--start", default=None, help="Backfill start date YYYY-MM-DD")
+    p_pm.add_argument("--end", default=None, help="Backfill end date YYYY-MM-DD")
+    p_pm.add_argument("--symbols", nargs="*", default=None, help="Optional subset of symbols")
+    p_pm.add_argument("--out", type=Path, default=None, help="Optional output CSV path")
+    p_pm.add_argument(
+        "--write-sheet",
+        action="store_true",
+        help="Upsert results into Google Sheets rolling tab `premarket_scans`",
+    )
 
     p_ingest = sub.add_parser("ingest", help="Cost-check or download Databento tbbo ticks")
     p_ingest.add_argument("--watchlist", type=Path, required=True, help="Screened CSV or watchlist CSV")
@@ -143,6 +162,45 @@ def main(argv: list[str] | None = None) -> int:
                         "dollar_volume",
                     ]
                 ].to_string(index=False)
+            )
+        return 0
+
+    if args.command == "scan-premarket":
+        today_et = datetime.now(ZoneInfo(cfg.timezone)).strftime("%Y-%m-%d")
+        if args.start:
+            start_date = args.start
+            end_date = args.end or args.start
+        else:
+            start_date = args.date or today_et
+            end_date = start_date
+
+        scanner = PremarketScanner(cfg)
+        rows = scanner.scan(
+            start_date=start_date,
+            end_date=end_date,
+            symbols=args.symbols,
+        )
+
+        out_dir = cfg.project_root / cfg.premarket_scanner.output_dir
+        if args.out is not None:
+            out_path = args.out
+        elif start_date == end_date:
+            out_path = out_dir / f"{start_date}.csv"
+        else:
+            out_path = out_dir / f"{start_date}_to_{end_date}.csv"
+
+        save_premarket_scan_csv(rows, out_path)
+        print(f"Premarket scan ({start_date}..{end_date}): {len(rows)} rows -> {out_path}")
+        if rows:
+            preview = pd.DataFrame([r.model_dump(mode="json") for r in rows[:25]])
+            print(preview.to_string(index=False))
+
+        if args.write_sheet:
+            sheets = GoogleSheetsClient.from_secrets(cfg.secrets)
+            total = sheets.upsert_scan_rows(rows, tab_name=cfg.premarket_scanner.sheet_tab_name)
+            print(
+                f"Upserted {len(rows)} row(s) into Google Sheet tab "
+                f"'{cfg.premarket_scanner.sheet_tab_name}' ({total} total data rows)."
             )
         return 0
 
