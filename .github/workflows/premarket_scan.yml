@@ -1,10 +1,11 @@
-name: Premarket Scanner (6pm ET)
+name: Premarket Scanner (4:17pm ET)
 
 on:
   schedule:
-    # Dual UTC crons cover both EDT (22:00 UTC) and EST (23:00 UTC); guarded to hour 18 ET below.
-    - cron: "0 22 * * 1-5"
-    - cron: "0 23 * * 1-5"
+    # Dual UTC crons cover both EDT (20:17 UTC) and EST (21:17 UTC) for ~4:17 PM ET.
+    # Off-minute (:17) reduces GitHub Actions top-of-the-hour queue delays.
+    - cron: "17 20 * * 1-5"
+    - cron: "17 21 * * 1-5"
   workflow_dispatch:
     inputs:
       start_date:
@@ -26,14 +27,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Check if it is 6pm ET (DST guard for scheduled runs)
+      - name: Check DST offset (delay-proof guard for scheduled runs)
         id: tz_guard
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SCHEDULE_EXPR: ${{ github.event.schedule }}
         shell: bash
         run: |
-          if [ "${{ github.event_name }}" = "schedule" ]; then
-            HOUR_ET=$(TZ="America/New_York" date +%H)
-            if [ "$HOUR_ET" != "18" ]; then
-              echo "Current ET hour is $HOUR_ET (not 18). Skipping duplicate cron trigger."
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            OFFSET_ET=$(TZ="America/New_York" date +%z)
+            if [ "$OFFSET_ET" = "-0400" ] && [ "$SCHEDULE_EXPR" != "17 20 * * 1-5" ]; then
+              echo "EDT (-0400) active; skipping non-EDT cron ($SCHEDULE_EXPR)."
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [ "$OFFSET_ET" = "-0500" ] && [ "$SCHEDULE_EXPR" != "17 21 * * 1-5" ]; then
+              echo "EST (-0500) active; skipping non-EST cron ($SCHEDULE_EXPR)."
               echo "run=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi

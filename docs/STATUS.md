@@ -1,10 +1,14 @@
 # Project Status & Session Handoff
 
-- **Last Updated:** `2026-12-30`
-- **Branch / Commit:** `main` (`39b10bd` — merged `feat/premarket-scanner`)
+- **Last Updated:** `2027-01-01`
+- **Branch / Commit:** `main` (workflow schedule fix + `2026-12-31` backfill)
 - **Stage:** Stage 1 (Research & Automated Premarket Scanner)
 
 ## Recent Changes
+- **`2027-01-01` — Premarket Scanner Cron Delay Fix & `2026-12-31` Backfill:**
+  - Root cause for missing `2026-12-31` data: GitHub Actions delivered both top-of-the-hour crons (`0 22`, `0 23`) ~4.5 hours late (`9:23 PM` and `10:29 PM EST`), tripping the strict `HOUR_ET != "18"` DST guard so both runs skipped scanning while exiting `0` (runs `53075452062`, `53082357274`).
+  - Backfilled `2026-12-31` via `workflow_dispatch` run **`53138405872`** (`success`, `1m35s`, `25` rows: `24` `alpaca_sip+yfinance`, `1` `alpaca_sip+edgar` for `VGASW`; `51` total rows in `premarket_scans`).
+  - Updated `.github/workflows/premarket_scan.yml`: moved crons off `:00` to `17 20 * * 1-5` (EDT) / `17 21 * * 1-5` (EST) (~4:17 PM ET) and replaced `HOUR_ET == 18` with a delay-proof ET UTC-offset guard (`TZ="America/New_York" date +%z`: `-0400` runs `17 20`, `-0500` runs `17 21`), passing event metadata via `env:`.
 - **`2026-12-30` — Automated 6pm ET Premarket Scanner (`39b10bd`):**
   - Added `orderflow scan-premarket` (`src/orderflow/data/premarket_scanner.py`, `src/orderflow/cli.py`, `src/orderflow/models.py`).
   - Queries Alpaca historical **SIP** (`feed=sip`, `adjustment=split`) `30m` bars strictly in `[04:00, 09:30) ET` with **no daily-candle prefilter**, catching stocks that hit `>= 20%` above prior regular close even if they dump red before `09:30 ET`.
@@ -28,7 +32,7 @@
   - **5 analyzed symbol-days (6 lit venues + `EQUS.MINI`, `data/processed/*_states.parquet`):** `HUBC` (`2026-12-09`), `MYSZ` (`2026-12-11`), `AUUD`, `NWGL`, `PPCB` (`2026-12-15`).
   - **5 older symbol-days (`EQUS.MINI` only, not analyzed):** `CODX` (`2026-12-09`), `JUNS` (`2026-12-10`), `AIIO` (`2026-12-11`), `GNLN` (`2026-12-14`), `TRUG` (`2026-12-15`).
 - **Legacy Screener (`data/processed/candidates.csv`):** `97` candidates (`2026-12-09` to `2026-12-15`).
-- **Premarket Scanner (Google Sheet `premarket_scans` + local `data/processed/premarket_scans/`):** `26` total rows (`3` from `2026-12-15` slice + `23` from `2026-12-30` full scan).
+- **Premarket Scanner (Google Sheet `premarket_scans` + local `data/processed/premarket_scans/`):** `51` total rows (`3` from `2026-12-15` slice + `23` from `2026-12-30` + `25` from `2026-12-31` backfill).
 
 ## Test Status
 - `.venv/bin/pytest -q`: **27 passed**
