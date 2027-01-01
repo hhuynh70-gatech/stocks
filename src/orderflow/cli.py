@@ -196,12 +196,15 @@ def main(argv: list[str] | None = None) -> int:
             print(preview.to_string(index=False))
 
         if args.write_sheet:
-            sheets = GoogleSheetsClient.from_secrets(cfg.secrets)
-            total = sheets.upsert_scan_rows(rows, tab_name=cfg.premarket_scanner.sheet_tab_name)
-            print(
-                f"Upserted {len(rows)} row(s) into Google Sheet tab "
-                f"'{cfg.premarket_scanner.sheet_tab_name}' ({total} total data rows)."
-            )
+            if rows:
+                sheets = GoogleSheetsClient.from_secrets(cfg.secrets)
+                total = sheets.upsert_scan_rows(rows, tab_name=cfg.premarket_scanner.sheet_tab_name)
+                print(
+                    f"Synced {len(rows)} scanned row(s) (append-only dedup) into Google Sheet tab "
+                    f"'{cfg.premarket_scanner.sheet_tab_name}' ({total} total data rows)."
+                )
+            else:
+                print("No premarket scan rows found; skipping Google Sheet sync.")
         return 0
 
     if args.command == "ingest":

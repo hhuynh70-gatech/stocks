@@ -4,9 +4,11 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import pandas as pd
 
+from orderflow.cli import main as cli_main
 from orderflow.config import PremarketScannerConfig, SecretsConfig, load_config
 from orderflow.data.premarket_scanner import (
     PREMARKET_SCAN_COLUMNS,
@@ -20,7 +22,7 @@ from orderflow.data.premarket_scanner import (
     save_premarket_scan_csv,
 )
 from orderflow.models import FloatTier, PremarketScanRow
-from orderflow.storage.sheets import GoogleSheetsClient, merge_sheet_rows
+from orderflow.storage.sheets import GoogleSheetsClient, merge_sheet_rows, select_rows_to_append
 
 
 class _FakeResponse:
@@ -33,31 +35,44 @@ class _FakeResponse:
 
 
 class _FakeWorksheet:
-    def __init__(self, records: list[dict]) -> None:
-        self._records = records
+    def __init__(self, values: list[list]) -> None:
+        self._values = [list(r) for r in values]
         self.cleared = False
         self.updated_values = None
-        self.updated_option = None
+        self.appended_batches: list[list[list]] = []
+        self.appended_option = None
+        self.appended_table_range = None
 
-    def get_all_records(self) -> list[dict]:
-        return list(self._records)
+    def get_all_values(self) -> list[list]:
+        return [list(r) for r in self._values]
 
     def clear(self) -> None:
         self.cleared = True
 
     def update(self, values, value_input_option=None) -> None:
         self.updated_values = values
-        self.updated_option = value_input_option
+
+    def append_rows(self, values, value_input_option=None, table_range=None) -> None:
+        batch = [list(r) for r in values]
+        self.appended_batches.append(batch)
+        self.appended_option = value_input_option
+        self.appended_table_range = table_range
+        self._values.extend(batch)
 
 
 class _FakeSpreadsheet:
-    def __init__(self, ws: _FakeWorksheet) -> None:
+    def __init__(self, ws: _FakeWorksheet, worksheet_error: Exception | None = None) -> None:
         self.ws = ws
+        self.worksheet_error = worksheet_error
+        self.added_worksheet = False
 
     def worksheet(self, name: str) -> _FakeWorksheet:
+        if self.worksheet_error is not None:
+            raise self.worksheet_error
         return self.ws
 
     def add_worksheet(self, title: str, rows: int, cols: int) -> _FakeWorksheet:
+        self.added_worksheet = True
         return self.ws
 
 
@@ -395,13 +410,83 @@ class TestPremarketScanner(unittest.TestCase):
             ("2026-12-14", "OLD", 50.0),
         ])
 
-        ws = _FakeWorksheet(existing)
+        existing_values = [
+            PREMARKET_SCAN_COLUMNS,
+            ["2026-12-14", "OLD", 1.0, 1.5, 50.0, 80_000, 500_000, "nano_<1M", "alpaca_sip"],
+            ["2026-12-15", "ABCD", 2.0, 2.5, 25.0, 60_000, "", "unknown", "alpaca_sip"],
+        ]
+        # Verify append-only selection skips existing (trade_date, symbol) and intra-batch duplicates
+        to_append, existing_count = select_rows_to_append(
+            existing_values,
+            [
+                *new_rows,
+                PremarketScanRow(
+                    trade_date="2026-12-15",
+                    symbol="WXYZ",
+                    prev_close=1.0,
+                    premarket_high=1.7,
+                    premarket_gain_pct=70.0,
+                    premarket_volume=95_000,
+                    float_shares=None,
+                    float_tier=FloatTier.UNKNOWN,
+                ),
+            ],
+        )
+        self.assertEqual(existing_count, 2)
+        self.assertEqual(len(to_append), 1)
+        self.assertEqual((to_append[0][0], to_append[0][1], to_append[0][4]), ("2026-12-15", "WXYZ", 60.0))
+
+        ws = _FakeWorksheet(existing_values)
         client = GoogleSheetsClient("sheet-123", "{}", spreadsheet_obj=_FakeSpreadsheet(ws))
         total = client.upsert_scan_rows(new_rows, tab_name="premarket_scans")
         self.assertEqual(total, 3)
-        self.assertTrue(ws.cleared)
-        self.assertEqual(ws.updated_values, matrix)
-        self.assertEqual(ws.updated_option, "USER_ENTERED")
+        self.assertFalse(ws.cleared)
+        self.assertIsNone(ws.updated_values)
+        self.assertEqual(len(ws.appended_batches), 1)
+        self.assertEqual(ws.appended_batches[0], to_append)
+        self.assertEqual(ws.appended_option, "USER_ENTERED")
+        self.assertEqual(ws.appended_table_range, "A1")
+
+        # Empty worksheet gets header row + unique data rows in a single append_rows call
+        empty_ws = _FakeWorksheet([])
+        empty_client = GoogleSheetsClient("sheet-123", "{}", spreadsheet_obj=_FakeSpreadsheet(empty_ws))
+        empty_total = empty_client.upsert_scan_rows(new_rows, tab_name="premarket_scans")
+        self.assertEqual(empty_total, 2)
+        self.assertFalse(empty_ws.cleared)
+        self.assertEqual(empty_ws.appended_batches[0][0], PREMARKET_SCAN_COLUMNS)
+        self.assertEqual(len(empty_ws.appended_batches[0]), 3)
+
+        # Empty input list never clears or appends
+        noop_ws = _FakeWorksheet(existing_values)
+        noop_client = GoogleSheetsClient("sheet-123", "{}", spreadsheet_obj=_FakeSpreadsheet(noop_ws))
+        self.assertEqual(noop_client.upsert_scan_rows([], tab_name="premarket_scans"), 0)
+        self.assertFalse(noop_ws.cleared)
+        self.assertEqual(noop_ws.appended_batches, [])
+
+    def test_get_or_create_worksheet_only_catches_worksheet_not_found(self) -> None:
+        import gspread
+
+        ws = _FakeWorksheet([PREMARKET_SCAN_COLUMNS])
+        missing_ss = _FakeSpreadsheet(ws, worksheet_error=gspread.WorksheetNotFound("premarket_scans"))
+        client = GoogleSheetsClient("sheet-123", "{}", spreadsheet_obj=missing_ss)
+        self.assertIs(client._get_or_create_worksheet(missing_ss, "premarket_scans"), ws)
+        self.assertTrue(missing_ss.added_worksheet)
+
+        err_ss = _FakeSpreadsheet(ws, worksheet_error=RuntimeError("429 rate limit"))
+        with self.assertRaisesRegex(RuntimeError, "429 rate limit"):
+            client._get_or_create_worksheet(err_ss, "premarket_scans")
+        self.assertFalse(err_ss.added_worksheet)
+
+    def test_cli_scan_premarket_skips_sheets_when_no_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "empty.csv"
+            with (
+                mock.patch("orderflow.cli.PremarketScanner.scan", return_value=[]),
+                mock.patch("orderflow.cli.GoogleSheetsClient.from_secrets") as mock_sheets,
+            ):
+                rc = cli_main(["scan-premarket", "--date", "2027-01-01", "--out", str(out), "--write-sheet"])
+            self.assertEqual(rc, 0)
+            mock_sheets.assert_not_called()
 
     def test_fetch_daily_bars_caps_end_before_target_date(self) -> None:
         root = Path(__file__).resolve().parents[1]

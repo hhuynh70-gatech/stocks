@@ -64,6 +64,50 @@ def merge_sheet_rows(
     return values
 
 
+def select_rows_to_append(
+    existing_values: list[list[Any]],
+    new_rows: list[PremarketScanRow],
+    headers: list[str] | None = None,
+) -> tuple[list[list[Any]], int]:
+    """Return `(rows_to_append, existing_data_count)`, deduplicated by (trade_date, symbol).
+
+    Never modifies or deletes existing rows. When `existing_values` is empty, the header row
+    is prepended so a brand-new worksheet is initialized in a single `append_rows` call.
+    """
+    cols = list(headers or PREMARKET_SCAN_COLUMNS)
+    if existing_values:
+        header_row = [str(c).strip() for c in existing_values[0]]
+        dt_idx = header_row.index("trade_date") if "trade_date" in header_row else 0
+        sym_idx = header_row.index("symbol") if "symbol" in header_row else 1
+        seen: set[tuple[str, str]] = set()
+        existing_data_count = 0
+        for raw_row in existing_values[1:]:
+            dt = str(raw_row[dt_idx]).strip() if dt_idx < len(raw_row) else ""
+            sym = str(raw_row[sym_idx]).strip().upper() if sym_idx < len(raw_row) else ""
+            if dt and sym:
+                existing_data_count += 1
+                seen.add((dt, sym))
+    else:
+        seen = set()
+        existing_data_count = 0
+
+    data_rows: list[list[Any]] = []
+    for row in new_rows:
+        dt = row.trade_date.strip()
+        sym = row.symbol.strip().upper()
+        if not dt or not sym or (dt, sym) in seen:
+            continue
+        seen.add((dt, sym))
+        rec = _row_to_sheet_dict(row)
+        rec["trade_date"] = dt
+        rec["symbol"] = sym
+        data_rows.append([rec.get(col, "") if rec.get(col, "") is not None else "" for col in cols])
+
+    if not existing_values:
+        return ([cols, *data_rows] if data_rows else []), 0
+    return data_rows, existing_data_count
+
+
 def _load_service_account_info(raw_or_path: str) -> dict[str, Any]:
     text = raw_or_path.strip()
     if text.startswith("{"):
@@ -119,8 +163,14 @@ class GoogleSheetsClient:
 
     def _get_or_create_worksheet(self, spreadsheet: Any, tab_name: str):
         try:
+            import gspread
+        except ImportError:
+            not_found_exc: tuple[type[BaseException], ...] = ()
+        else:
+            not_found_exc = (gspread.WorksheetNotFound,)
+        try:
             return spreadsheet.worksheet(tab_name)
-        except Exception:
+        except not_found_exc:
             return spreadsheet.add_worksheet(title=tab_name, rows=1000, cols=len(PREMARKET_SCAN_COLUMNS))
 
     def upsert_scan_rows(
@@ -128,11 +178,25 @@ class GoogleSheetsClient:
         rows: list[PremarketScanRow],
         tab_name: str = "premarket_scans",
     ) -> int:
-        """Upsert rows by (trade_date, symbol) into `tab_name`. Returns total data rows in sheet."""
+        """Append unique (trade_date, symbol) rows to the bottom of `tab_name`.
+
+        Never clears or overwrites existing rows. Returns total data rows in sheet.
+        """
+        if not rows:
+            return 0
         spreadsheet = self._open_spreadsheet()
         ws = self._get_or_create_worksheet(spreadsheet, tab_name)
-        existing = ws.get_all_records() if hasattr(ws, "get_all_records") else []
-        matrix = merge_sheet_rows(existing, rows, headers=PREMARKET_SCAN_COLUMNS)
-        ws.clear()
-        ws.update(matrix, value_input_option="USER_ENTERED")
-        return max(len(matrix) - 1, 0)
+        existing_values = ws.get_all_values()
+        to_append, existing_data_count = select_rows_to_append(
+            existing_values,
+            rows,
+            headers=PREMARKET_SCAN_COLUMNS,
+        )
+        added = (len(to_append) - 1) if (not existing_values and to_append) else len(to_append)
+        if to_append:
+            ws.append_rows(
+                to_append,
+                value_input_option="USER_ENTERED",
+                table_range="A1",
+            )
+        return existing_data_count + added
