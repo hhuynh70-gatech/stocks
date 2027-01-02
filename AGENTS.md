@@ -31,9 +31,11 @@ Stage 1 research platform for low-float US equity runners (`tbbo` order flow ana
 - **Premarket scanner float policy:** Provider order is `yfinance` -> Massive batch (`/stocks/vX/float`) -> SEC EDGAR (`shares_outstanding`). **Never drop** rows `>100M` on `massive` or `edgar` fallbacks (both lag reverse splits); keep them tagged `float_tier=unknown` and record the provider in `source` (`alpaca_sip+yfinance`, `alpaca_sip+massive`, `alpaca_sip+edgar`).
 - **Alpaca SIP 15m embargo:** Free historical SIP rejects queries within the last 15 minutes (`403`). Keep query end timestamps strictly before `now - 20m` (and daily `prev_close` fetches strictly prior to `end_date`).
 - **GitHub Actions secrets:** Scheduled workflows only read **Actions -> Repository secrets** (not Codespaces secrets), and `schedule` crons only run from `main`.
+- **Avoid look-ahead bias (hard research guardrail):** Never compute scalers (`mean`/`std`), fit models/clusters (e.g. HMM), or assign semantic cluster labels on the same day or full sequence being evaluated, and never use backward passes/Viterbi backtracking for causal, replay, or live signals — train strictly on prior days and use forward-only filtering (`alpha[t]`). Keep `attach_forward_outcomes()` strictly for outcome measurement, never as a feature. Note: `src/orderflow/states/unsupervised.py` currently fits/scales/Viterbi-decodes on the same full day (exploratory only); `features/orderflow.py` and `states/rules.py` are causal.
 - **Keep `.github/modernize/` untracked/excluded** when staging files.
 
 ## Context & Handoff Docs
+- `docs/FEATURES.md` — Completed vs. incomplete feature tracker (update when shipping or scoping features).
 - `docs/STATUS.md` — Current progress, cached data inventory, known issues, and next steps (update at the end of each working session).
 - `docs/patterns.md` — Domain research notes, chart examples, and pattern hypotheses.
 - `tests/PREMARKET_SCANNER_TEST_LOG.md` — Local + cloud verification history for the premarket scanner.
